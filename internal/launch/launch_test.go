@@ -603,3 +603,16 @@ func TestStepModeRefusedIsReported(t *testing.T) {
 	assert.Empty(t, o.stepModeRefused(activity.StepModeAsk))
 	assert.Empty(t, RunOptions{}.stepModeRefused(""), "no flag, nothing to report")
 }
+
+// The checkout's TASK.md, which every agent reads (and steermi_get_task
+// returns), is the task Steermi sent, byte for byte: Steermi renders the
+// <flow_context> block; the CLI never edits the task.
+func TestCheckoutWritesTaskVerbatim(t *testing.T) {
+	dir := t.TempDir()
+	task := "# STE-1 · Add retry\n\n## Pinned Steermi activity\n```json\n{\"activity_run_id\":\"run-1\",\"flow_context\":{}}\n```\n\n<flow_context>\ndata\n</flow_context>\n"
+	b := &api.Bundle{Launch: api.Launch{ID: "launch-1"}, TaskMarkdown: task}
+	require.NoError(t, writeCheckoutFiles(dir, b, workItem{Identifier: "STE-1"}))
+	got, err := os.ReadFile(filepath.Join(dir, MarkerDir, "TASK.md"))
+	require.NoError(t, err)
+	assert.Equal(t, task, string(got))
+}

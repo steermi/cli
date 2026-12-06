@@ -91,6 +91,11 @@ progress may end above it. If Steermi cannot record `--pause-after-step`
 (the run's flow does not continue after it), the CLI says so.
 Skills that hand back an answer or findings (such as the built-in Plan and
 Review) always run read-only; only code skills may edit.
+On a flow step, `.steermi/TASK.md` includes a `<flow_context>` block: where
+the step sits in its flow and what earlier steps handed over (summaries,
+handoff notes, findings, the loop ledger), framed as task data, the same
+block a cloud run gets. The agent reads any earlier step in full with the
+`read_step_result` MCP tool; Steermi decides which steps the run may read.
 
 Inside Claude Code: `/steermi:next`, `/steermi:work KEY`, `/steermi:done`,
 `/steermi:handoff`, plus the `steermi_*` MCP tools and skills

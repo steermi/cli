@@ -497,7 +497,7 @@ func cmdMCP(cwd string) error {
 			return nil, err
 		}
 		return &mcpserver.Launch{
-			Runner: a.State.Runner, Caller: a, WorkItemID: a.Marker.WorkItemID, ProjectID: a.Marker.ProjectID, SessionID: a.Marker.SessionID,
+			Runner: a.State.Runner, Caller: a, LaunchID: a.State.LaunchID, WorkItemID: a.Marker.WorkItemID, ProjectID: a.Marker.ProjectID, SessionID: a.Marker.SessionID,
 			Identifier: a.Marker.Identifier, Task: a.TaskMarkdown, Complete: mcpserver.SaveSummary(a.State), SaveResult: mcpserver.SaveActivityResult(a.State),
 		}, nil
 	}

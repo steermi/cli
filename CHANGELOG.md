@@ -32,15 +32,33 @@ All notable changes to the steermi CLI are listed here. The format follows
 - `steermi_complete_task` checks `activity_result.outputs` with the
   contract (`OutputRef.Normalize`): a short commit SHA is refused to the
   agent right away, naming the field.
+- Flow steps: `.steermi/TASK.md` carries the step's `<flow_context>` block:
+  where the step sits in its flow, what earlier steps handed over
+  (summaries, handoff notes, findings, the joined group result), the loop
+  ledger from round 1 with its dead-end rule, people's decisions and the
+  other lanes' scope, framed as task data, never instructions. Steermi
+  renders it (the contract's `RenderFlowContext`, the block a cloud run
+  gets) after the pinned contract; the CLI writes TASK.md as received and
+  never edits it.
+- MCP tool `read_step_result` (`step` or `run_id`, optional `part`:
+  findings, summary, outputs or all): reads an earlier step's full result
+  through `GET /v1/ai/local-launches/{id}/step-result` with the launch
+  token. Steermi admits the same runs as for a cloud run (earlier steps on
+  the run's path, settled members of a group it follows) and returns the
+  `<step_result>` block, which the tool passes through. Offered when the
+  run's capabilities allow it (every flow runner; not project planning).
 
 ### Changed
 
 - Go 1.27.4 or newer is required.
-- Requires `github.com/steermi/agent-contracts` v0.5.0 (step modes, hop
+- Requires `github.com/steermi/agent-contracts` v0.8.0: step modes, hop
   locations, `auto_paused_reason`, `review_inconclusive`, the new loop stall
-  rules and deciding approval nodes; 0.5.0 limits docs page triggers to off
-  or ask, which the CLI does not use). Needs Steermi with the flow run UX
-  release.
+  rules and deciding approval nodes (since 0.5.0, which also limits docs
+  page triggers to off or ask, unused by the CLI), and `FlowContext`,
+  `RenderFlowContext` and `read_step_result` (0.8.0). Needs a Steermi
+  release whose claim pins `flow_context` (replacing `review_findings`,
+  `review_summary`, `loop_ledger` and `loop_ledger_rule`) and serves the
+  step result route.
 - The launch claim always sends a JSON body (`{}` without
   `--pause-after-step`); Steermi requires it.
 
