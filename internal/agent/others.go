@@ -53,7 +53,7 @@ func (codex) Bin() string           { return "codex" }
 func (codex) Install() string {
 	return "install the Codex CLI (npm i -g @openai/codex) and run `codex login`"
 }
-func (codex) Caps() Caps { return Caps{Effort: true} }
+func (codex) Caps() Caps { return Caps{Effort: true, ModelPrefix: "gpt-"} }
 
 // Command passes the MCP server and model through `-c` overrides (TOML
 // values), so ~/.codex/config.toml is never edited. Shape:

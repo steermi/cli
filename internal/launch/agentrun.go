@@ -72,6 +72,10 @@ func resolveAgent(profiles *profile.File, f AgentFlags, runner activity.Runner, 
 			a, ok := agent.Get(name)
 			return ok && a.Caps().Effort
 		},
+		RunsModel: func(name, model string) bool {
+			a, ok := agent.Get(name)
+			return ok && agent.RunsModel(a, model)
+		},
 	})
 	if err != nil {
 		return selection{}, err

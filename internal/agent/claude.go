@@ -120,7 +120,7 @@ func (claude) Install() string {
 	return "install Claude Code (https://claude.com/claude-code) and log in"
 }
 func (claude) Caps() Caps {
-	return Caps{Plugin: true}
+	return Caps{Plugin: true, ModelPrefix: "claude-"}
 }
 func (claude) Models() []string { return []string{"haiku", "sonnet", "opus"} }
 

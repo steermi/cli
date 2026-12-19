@@ -77,6 +77,16 @@ type Caps struct {
 	Plugin bool
 	// Effort: the agent takes a reasoning effort.
 	Effort bool
+	// ModelPrefix starts the vendor model ids the agent runs as given
+	// ("claude-" for Claude Code; "" = it takes none): a flow step's model
+	// (hint.Hint.Model) is passed through when it has this prefix.
+	ModelPrefix string
+}
+
+// RunsModel reports whether a runs the vendor model id m as given.
+func RunsModel(a Agent, m string) bool {
+	p := a.Caps().ModelPrefix
+	return p != "" && strings.HasPrefix(m, p)
 }
 
 // Agent is one coding-agent adapter.

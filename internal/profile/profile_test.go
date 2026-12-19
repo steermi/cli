@@ -4,6 +4,7 @@ import (
 	"github.com/steermi/agent-contracts/activity"
 	"os"
 	"path/filepath"
+	"strings"
 	"testing"
 
 	"github.com/stretchr/testify/assert"
@@ -58,6 +59,33 @@ func TestResolveNever(t *testing.T) {
 	require.NoError(t, err)
 	assert.Equal(t, "", got.Model)
 	assert.False(t, got.Suggested)
+}
+
+func TestResolveStepModel(t *testing.T) {
+	runs := func(agent, model string) bool { return agent == "claude" && strings.HasPrefix(model, "claude-") }
+	h := &hint.Hint{Tier: hint.Deep, Effort: hint.High, Model: "claude-opus-5-5"}
+	got, err := sample().Resolve(Request{Profile: "claude", Hint: h, RunsModel: runs})
+	require.NoError(t, err)
+	assert.Equal(t, "claude-opus-5-5", got.Model, "the agent runs the step's model")
+	assert.True(t, got.Suggested)
+
+	got, err = sample().Resolve(Request{Profile: "codex", Hint: h, RunsModel: runs})
+	require.NoError(t, err)
+	assert.Equal(t, "gpt-x", got.Model, "another vendor: the tier's ladder")
+
+	got, err = sample().Resolve(Request{Profile: "claude", Model: "haiku", Hint: h, RunsModel: runs})
+	require.NoError(t, err)
+	assert.Equal(t, "haiku", got.Model, "--model wins")
+
+	f := sample()
+	f.FollowHints = FollowNever
+	got, err = f.Resolve(Request{Profile: "claude", Hint: h, RunsModel: runs})
+	require.NoError(t, err)
+	assert.Equal(t, "", got.Model, "never follows hints")
+}
+
+func TestValidateRejectsEmptyTier(t *testing.T) {
+	require.Error(t, (&File{Profiles: map[string]Profile{"x": {Agent: "claude", Models: map[hint.Tier]string{"": "m"}}}}).Validate(nil))
 }
 
 func TestResolveWithoutProfiles(t *testing.T) {

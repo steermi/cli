@@ -8,6 +8,12 @@ All notable changes to the steermi CLI are listed here. The format follows
 
 ### Added
 
+- A flow step that names a model (Steermi's `model_hint.model`,
+  agent-contracts 0.10.0) runs on that model when the chosen agent runs
+  its vendor's ids (Claude Code: `claude-*`, Codex CLI: `gpt-*`) and
+  `follow_hints` allows it; other agents keep the tier's ladder. `--model`
+  still wins.
+
 - `--pause-after-step` on `work`, `run` and `next`: asks Steermi to pause the
   flow after each step (`step_mode: ask`, sent once, on the claim). Before
   the checkout is prepared and the agent starts, the CLI prints what Zoe

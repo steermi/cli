@@ -119,7 +119,7 @@ func (f *File) Validate(known func(string) bool) error {
 			return fmt.Errorf("profile %q: unknown agent %q", name, p.Agent)
 		}
 		for t := range p.Models {
-			if !t.Valid() {
+			if t == "" || !t.Valid() {
 				return fmt.Errorf("profile %q: unknown tier %q (fast, standard, deep)", name, t)
 			}
 		}
@@ -173,6 +173,10 @@ type Request struct {
 	// TakesEffort reports whether an agent has an effort control; effort is
 	// dropped for the others (nil: none has).
 	TakesEffort func(agent string) bool
+	// RunsModel reports whether an agent runs a vendor model id as given,
+	// so a flow step's model (Hint.Model) can be passed through (nil: none
+	// does).
+	RunsModel func(agent, model string) bool
 }
 
 // Choice is the resolved launch configuration.
@@ -193,8 +197,9 @@ type Choice struct {
 // Resolve picks the profile, agent and model. Profile: --profile → --agent
 // (its profile of the same name, else the bare agent) → runner.yaml →
 // runners[runner] → default → the first installed agent. Model: --model → the
-// hint's tier through the profile's ladder (unless follow_hints=never) →
-// the profile's model → the agent's default.
+// flow step's model when the agent runs it, else the hint's tier through the
+// profile's ladder (both unless follow_hints=never) → the profile's model →
+// the agent's default.
 func (f *File) Resolve(r Request) (Choice, error) {
 	c := Choice{Hint: r.Hint}
 	pick := func(name, source string) error {
@@ -233,6 +238,9 @@ func (f *File) Resolve(r Request) (Choice, error) {
 	p := f.Profiles[c.Profile]
 	follow := r.Hint != nil && f.Follow() != FollowNever
 	c.Model = r.Model
+	if c.Model == "" && follow && r.Hint.Model != "" && r.RunsModel != nil && r.RunsModel(c.Agent, r.Hint.Model) {
+		c.Model, c.Suggested = r.Hint.Model, true
+	}
 	if c.Model == "" && follow {
 		if m := Ladder(p, r.Hint.Tier); m != "" {
 			c.Model, c.Suggested = m, true
