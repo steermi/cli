@@ -32,8 +32,9 @@ plugin), `.claude-plugin/marketplace.json` (marketplace entry pointing at
   config (per-run flags, env, `.steermi/agent/` files only). Answer and
   findings runs must stay read-only on every agent. Third-party flags and transcript formats
   change: keep adapter tests and parsers defensive (unknown lines skipped).
-- Steermi suggests a tier + effort (`hint` in agent-contracts), never a
-  model; profiles map tiers to models (`profile.Resolve`, one place).
+- Steermi suggests a tier + effort (`hint` in agent-contracts), and a flow
+  step may name a model; profiles map tiers to models (`profile.Resolve`,
+  one place), and `--model` always wins.
 
 - Keep commands, flags and config paths compatible within a minor version;
   record user-visible changes in `CHANGELOG.md` and `README.md`.

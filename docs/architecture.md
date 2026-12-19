@@ -8,6 +8,13 @@ context, scoped MCP tools, an execution lease and a live transcript mirror.
 The developer keeps control of local filesystem permissions and Git
 credentials.
 
+<p align="center">
+  <picture>
+    <source media="(prefers-color-scheme: dark)" srcset="images/ecosystem-dark.svg">
+    <img alt="How Steermi fits together: the steermi CLI runs your coding agent on your machine with Steermi's MCP tools and mirrors the session to the hosted Steermi service; both sides compile against the open-source agent-contracts module; code is pushed with your own Git credentials and merge requests are opened by Steermi." src="images/ecosystem-light.svg" width="100%">
+  </picture>
+</p>
+
 ```text
  steermi login ──PKCE──▶ Steermi            device refresh token (0600)
  steermi run lx_… ──claim──▶ Steermi        launch token + TASK.md bundle
@@ -49,11 +56,13 @@ activity's capability set allows.
 ## Agents and model choice
 
 The claim bundle carries `model_hint` (agent-contracts `hint.For`: tier
-`fast|standard|deep`, effort, reason) from the run's skill effort, loop round
-and a failed predecessor. `profile.Resolve` picks the profile (`--profile` →
-`--agent` → runner.yaml `profile:` → per-kind → default → first installed
-agent) and the model (`--model` → hint tier through the profile's ladder →
-profile default → agent default). The launch card shows the result and the
+`fast|standard|deep`, effort, reason, and optionally a flow step's `model`)
+from the run's skill effort, loop round and a failed predecessor.
+`profile.Resolve` picks the profile (`--profile` → `--agent` → runner.yaml
+`profile:` → per-kind → default → first installed agent) and the model
+(`--model` → the flow step's model when the agent runs it as given
+(`agent.Caps.ModelPrefix`) → hint tier through the profile's ladder →
+profile default → agent default; `follow_hints=never` skips the hint). The launch card shows the result and the
 reason. Agents without hooks are mirrored by the CLI's heartbeat every 15 s
 and once on exit; Codex and Copilot sessions are found after start (Codex by
 working directory, Copilot by start time) and stored in the launch state's
