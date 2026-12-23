@@ -6,6 +6,11 @@ All notable changes to the steermi CLI are listed here. The format follows
 
 ## Unreleased
 
+## [0.8.0] - 2026-12-23
+
+Everything since 0.1.0. Versions 0.1.1 to 0.7.0 were tagged without their own
+sections, so some of these changes shipped in them.
+
 ### Added
 
 - A flow step that names a model (Steermi's `model_hint.model`,
@@ -57,7 +62,7 @@ All notable changes to the steermi CLI are listed here. The format follows
 ### Changed
 
 - Go 1.27.4 or newer is required.
-- Requires `github.com/steermi/agent-contracts` v0.8.0: step modes, hop
+- Requires `github.com/steermi/agent-contracts` v0.11.0: step modes, hop
   locations, `auto_paused_reason`, `review_inconclusive`, the new loop stall
   rules and deciding approval nodes (since 0.5.0, which also limits docs
   page triggers to off or ask, unused by the CLI), and `FlowContext`,
@@ -67,6 +72,15 @@ All notable changes to the steermi CLI are listed here. The format follows
   step result route.
 - The launch claim always sends a JSON body (`{}` without
   `--pause-after-step`); Steermi requires it.
+
+### Fixed
+
+- `work` and `run` end a step that changes code when the project has no
+  connected repository, and say how to connect one. The run used to stay
+  "running" in Steermi with no agent behind it.
+- `work` and `run` read the project's repositories again: Steermi
+  answers with a plain list, which the CLI refused, so a launch started
+  without its connected repository.
 
 ## [0.1.0] - 2026-11-11
 
@@ -119,4 +133,5 @@ First public release.
 - The repository is a Claude Code marketplace:
   `/plugin marketplace add steermi/cli`.
 
+[0.8.0]: https://github.com/steermi/cli/releases/tag/v0.8.0
 [0.1.0]: https://github.com/steermi/cli/releases/tag/v0.1.0

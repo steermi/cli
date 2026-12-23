@@ -41,6 +41,8 @@ type gatewayCall struct {
 type fakeGateway struct {
 	mu    sync.Mutex
 	calls []gatewayCall
+	// noRepositories is a project without a connected repository.
+	noRepositories bool
 }
 
 func (g *fakeGateway) record(r *http.Request) map[string]any {
@@ -96,11 +98,19 @@ func (g *fakeGateway) handler(t *testing.T) http.Handler {
 			cfg, _ := config.Dir()
 			sha, e := gitx.HeadSHA(filepath.Join(filepath.Dir(cfg), "origin.git"))
 			require.NoError(t, e)
+			if g.noRepositories {
+				reply(w, map[string]any{"id": "run-1", "input_digest": "pin-1", "generation": 1})
+				return
+			}
 			reply(w, map[string]any{"id": "run-1", "input_digest": "pin-1", "generation": 1, "inputs": []map[string]string{{"kind": "repository", "resource_id": "r1", "repository_id": "r1", "commit_sha": sha}}})
 		case r.Method == http.MethodGet && r.URL.Path == "/v1/integrations/git/repositories":
 			assert.Equal(t, "p1", r.URL.Query().Get("project_id"))
 			assert.Equal(t, "Bearer launch-token", r.Header.Get("Authorization"), "repo listing uses the scoped launch token")
-			reply(w, map[string]any{"repositories": []map[string]string{{"id": "r1", "project_id": "p1", "clone_url": remoteURL, "default_branch": "main"}}})
+			if g.noRepositories {
+				reply(w, []map[string]string{})
+				return
+			}
+			reply(w, []map[string]string{{"id": "r1", "project_id": "p1", "clone_url": remoteURL, "default_branch": "main"}})
 		case r.Method == http.MethodPost && r.URL.Path == "/v1/integrations/git/repositories/r1/pulls":
 			reply(w, map[string]string{"pr_url": "https://gitlab.com/acme/app/-/merge_requests/7"})
 		default:
@@ -255,6 +265,20 @@ func TestRunNeedsLinkedCheckout(t *testing.T) {
 	elsewhere := t.TempDir()
 	err := Run(context.Background(), RunOptions{PublicID: "lx_7Q4XK2M9ab", NoAgent: true, Cwd: elsewhere, Out: io.Discard, Err: io.Discard})
 	assert.ErrorContains(t, err, "steermi repos link")
+	assert.Empty(t, gw.find(http.MethodPost, "/v1/ai/local-launches/launch-1/finish"), "the run waits for a retry from the right directory")
+}
+
+func TestRunEndsACodeRunWithoutRepositories(t *testing.T) {
+	gw := &fakeGateway{noRepositories: true}
+	srv := httptest.NewServer(gw.handler(t))
+	defer srv.Close()
+	clone, _ := setup(t, srv.URL)
+	err := Run(context.Background(), RunOptions{PublicID: "lx_7Q4XK2M9ab", NoAgent: true, Cwd: clone, Out: io.Discard, Err: io.Discard})
+	require.ErrorIs(t, err, errNoRepository)
+	finish := gw.find(http.MethodPost, "/v1/ai/local-launches/launch-1/finish")
+	require.Len(t, finish, 1)
+	assert.Equal(t, "failed", finish[0].body["state"])
+	assert.Equal(t, "Bearer launch-token", finish[0].auth)
 }
 
 func TestRunWithLinkedCheckoutFromAnywhere(t *testing.T) {

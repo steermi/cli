@@ -7,6 +7,7 @@ import (
 	"fmt"
 	"io"
 	"net/http"
+	"net/url"
 	"os"
 	"os/exec"
 	"os/signal"
@@ -57,6 +58,8 @@ type workItem struct {
 	RepositoryIDs []string `json:"repository_ids"`
 }
 
+var errNoRepository = errors.New("this step changes code, but the project has no connected repository; connect one in Steermi (project settings, Repositories) and start the step again")
+
 // Run claims a launch, prepares the checkout and starts the agent.
 func Run(ctx context.Context, o RunOptions) error {
 	if !locallaunch.IsPublicID(o.PublicID) {
@@ -80,13 +83,15 @@ func Run(ctx context.Context, o RunOptions) error {
 		wi.ProjectID = bundle.Launch.ProjectID
 	}
 
-	repos, err := client.Repositories(ctx, wi.ProjectID, api.TokenAuth(bundle.LaunchToken))
-	if err != nil {
-		fmt.Fprintf(o.Err, "warning: could not list the project's repositories: %v\n", err)
+	repos, listErr := client.Repositories(ctx, wi.ProjectID, api.TokenAuth(bundle.LaunchToken))
+	if listErr != nil {
+		fmt.Fprintf(o.Err, "warning: could not list the project's repositories: %v\n", listErr)
 	}
 	repo, repoDir, err := resolveRepo(o.Cwd, repos, wi.RepositoryIDs)
 	if err != nil {
-		if bundle.Launch.Runner.ChangesCode() {
+		// Another directory or `steermi repos link` fixes this, and the run
+		// waits for it; a project without repositories ends the run below.
+		if bundle.Launch.Runner.ChangesCode() && (listErr != nil || len(repos) > 0) {
 			return err
 		}
 		// Planning and document reviews need no repository. Keep task files in the
@@ -120,14 +125,24 @@ func Run(ctx context.Context, o RunOptions) error {
 	if line := o.stepModeRefused(bound.StepMode); line != "" {
 		fmt.Fprintln(o.Out, line)
 	}
-	pin := ""
+	pin, pinned := "", false
 	for _, ref := range bound.Inputs {
+		pinned = pinned || ref.Kind == "repository"
 		if ref.Kind == "repository" && ref.RepositoryID == repo.ID {
 			if pin != "" && pin != ref.CommitSHA {
 				return errors.New("ambiguous repository input revisions")
 			}
 			pin = ref.CommitSHA
 		}
+	}
+	if bundle.Launch.Runner.ChangesCode() && !pinned {
+		// The claim made the run active, and no retry can give it a
+		// repository: end it, or the work item shows it running for good.
+		if err := client.Do(ctx, http.MethodPost, "/ai/local-launches/"+url.PathEscape(bundle.Launch.ID)+"/finish",
+			map[string]any{"state": "failed", "summary": "The project has no connected repository."}, nil, api.TokenAuth(bundle.LaunchToken)); err != nil {
+			fmt.Fprintf(o.Err, "warning: could not end the run in Steermi: %v\n", err)
+		}
+		return errNoRepository
 	}
 	if bundle.Launch.Runner.ChangesCode() && (repo.ID == "" || pin == "") {
 		return errors.New("a code run needs a pinned repository revision")

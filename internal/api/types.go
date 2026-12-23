@@ -233,9 +233,7 @@ func (c *Client) ClaimWorkItem(ctx context.Context, workItemID string) error {
 
 // Repositories lists a project's connected repositories.
 func (c *Client) Repositories(ctx context.Context, projectID string, auth Auth) ([]Repository, error) {
-	var out struct {
-		Repositories []Repository `json:"repositories"`
-	}
+	var out []Repository
 	err := c.Do(ctx, http.MethodGet, "/integrations/git/repositories?project_id="+url.QueryEscape(projectID)+"&page_size=100", nil, &out, auth)
-	return out.Repositories, err
+	return out, err
 }
