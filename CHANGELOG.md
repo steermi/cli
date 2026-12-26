@@ -6,6 +6,12 @@ All notable changes to the steermi CLI are listed here. The format follows
 
 ## Unreleased
 
+## [0.8.1] - 2026-12-26
+
+### Changed
+
+- Requires `github.com/steermi/agent-contracts` v0.12.0.
+
 ## [0.8.0] - 2026-12-23
 
 Everything since 0.1.0. Versions 0.1.1 to 0.7.0 were tagged without their own
@@ -133,5 +139,6 @@ First public release.
 - The repository is a Claude Code marketplace:
   `/plugin marketplace add steermi/cli`.
 
+[0.8.1]: https://github.com/steermi/cli/releases/tag/v0.8.1
 [0.8.0]: https://github.com/steermi/cli/releases/tag/v0.8.0
 [0.1.0]: https://github.com/steermi/cli/releases/tag/v0.1.0

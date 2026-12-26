@@ -1,6 +1,7 @@
 package launch
 
 import (
+	"cmp"
 	"context"
 	"encoding/json"
 	"errors"
@@ -12,6 +13,7 @@ import (
 	"os/exec"
 	"os/signal"
 	"path/filepath"
+	"slices"
 	"strings"
 	"syscall"
 	"time"
@@ -60,6 +62,24 @@ type workItem struct {
 
 var errNoRepository = errors.New("this step changes code, but the project has no connected repository; connect one in Steermi (project settings, Repositories) and start the step again")
 
+// claimed is a launch this device holds: its brief, and the repository and
+// revision it works on.
+type claimed struct {
+	bundle *api.Bundle
+	wi     workItem
+	repo   api.Repository
+	// repoDir is the local clone, or the developer's directory when the step
+	// needs no repository.
+	repoDir string
+	// pin is the commit the run was given for repo.
+	pin string
+}
+
+func (c claimed) auth() api.Auth { return api.TokenAuth(c.bundle.LaunchToken) }
+
+// checkout is where the agent works.
+type checkout struct{ dir, branch, base string }
+
 // Run claims a launch, prepares the checkout and starts the agent.
 func Run(ctx context.Context, o RunOptions) error {
 	if !locallaunch.IsPublicID(o.PublicID) {
@@ -69,163 +89,204 @@ func Run(ctx context.Context, o RunOptions) error {
 	if err != nil {
 		return err
 	}
+	c, err := claim(ctx, client, o)
+	if err != nil {
+		return err
+	}
+	if err := c.pinRevision(ctx, client, o); err != nil {
+		return err
+	}
+	at, err := c.prepare(o)
+	if err != nil {
+		return err
+	}
+	state, err := c.save(at)
+	if err != nil {
+		return err
+	}
+	if err := writeCheckoutFiles(at.dir, c.bundle, c.wi); err != nil {
+		return err
+	}
+	if o.NoAgent {
+		fmt.Fprintf(o.Out, "\n%s · %s\n  checkout  %s\n  branch    %s (from %s)\n\n", c.wi.Identifier, c.wi.Title, at.dir, orDash(at.branch), at.base)
+		fmt.Fprintf(o.Out, "Checkout ready. Brief: %s\nWhen finished: steermi done\n", filepath.Join(at.dir, MarkerDir, "TASK.md"))
+		return nil
+	}
+	return c.start(ctx, client, state, at, o)
+}
+
+// claim takes the launch for this device and finds the local clone it works
+// in.
+func claim(ctx context.Context, client *api.Client, o RunOptions) (*claimed, error) {
 	fmt.Fprintf(o.Out, "Claiming %s…\n", o.PublicID)
 	bundle, err := client.Claim(ctx, o.PublicID, o.stepMode())
 	if err != nil {
-		return friendlyClaimError(err)
+		return nil, friendlyClaimError(err)
 	}
-	var wi workItem
-	_ = json.Unmarshal([]byte(bundle.WorkItemJSON), &wi)
-	if wi.Identifier == "" {
-		wi.Identifier = o.PublicID
+	c := &claimed{bundle: bundle}
+	_ = json.Unmarshal([]byte(bundle.WorkItemJSON), &c.wi)
+	if c.wi.Identifier == "" {
+		c.wi.Identifier = o.PublicID
 	}
-	if wi.ProjectID == "" {
-		wi.ProjectID = bundle.Launch.ProjectID
+	if c.wi.ProjectID == "" {
+		c.wi.ProjectID = bundle.Launch.ProjectID
 	}
 
-	repos, listErr := client.Repositories(ctx, wi.ProjectID, api.TokenAuth(bundle.LaunchToken))
+	repos, listErr := client.Repositories(ctx, c.wi.ProjectID, c.auth())
 	if listErr != nil {
 		fmt.Fprintf(o.Err, "warning: could not list the project's repositories: %v\n", listErr)
 	}
-	repo, repoDir, err := resolveRepo(o.Cwd, repos, wi.RepositoryIDs)
-	if err != nil {
-		// Another directory or `steermi repos link` fixes this, and the run
-		// waits for it; a project without repositories ends the run below.
-		if bundle.Launch.Runner.ChangesCode() && (listErr != nil || len(repos) > 0) {
-			return err
-		}
-		// Planning and document reviews need no repository. Keep task files in the
-		// developer's chosen directory without changing git configuration.
-		repoDir = o.Cwd
-		if repoDir == "" {
-			repoDir, err = os.Getwd()
-			if err != nil {
-				return err
-			}
-		}
-		repo = api.Repository{}
+	c.repo, c.repoDir, err = resolveRepo(o.Cwd, repos, c.wi.RepositoryIDs)
+	if err == nil {
+		return c, nil
 	}
+	// Another directory or `steermi repos link` fixes this, and the run
+	// waits for it; pinRevision ends a run whose project has no repositories.
+	if bundle.Launch.Runner.ChangesCode() && (listErr != nil || len(repos) > 0) {
+		return nil, err
+	}
+	// Planning and document reviews need no repository. Keep task files in the
+	// developer's chosen directory without changing git configuration.
+	c.repo, c.repoDir = api.Repository{}, o.Cwd
+	if c.repoDir == "" {
+		if c.repoDir, err = os.Getwd(); err != nil {
+			return nil, err
+		}
+	}
+	return c, nil
+}
 
-	if bundle.Launch.ActivityRunID == "" || bundle.Launch.InputDigest == "" || bundle.Launch.ActivityGeneration < 1 {
+// pinRevision checks that the launch still belongs to its activity run and
+// reads the commit the run was given for the repository.
+func (c *claimed) pinRevision(ctx context.Context, client *api.Client, o RunOptions) error {
+	launch := c.bundle.Launch
+	if launch.ActivityRunID == "" || launch.InputDigest == "" || launch.ActivityGeneration < 1 {
 		return errors.New("launch has no canonical activity binding")
 	}
 	var bound runView
-	if err := client.Do(ctx, http.MethodGet, "/ai/activities/"+bundle.Launch.ActivityRunID, nil, &bound, api.TokenAuth(bundle.LaunchToken)); err != nil {
+	if err := client.Do(ctx, http.MethodGet, "/ai/activities/"+launch.ActivityRunID, nil, &bound, c.auth()); err != nil {
 		return err
 	}
-	if bound.ID != bundle.Launch.ActivityRunID || bound.InputDigest != bundle.Launch.InputDigest || bound.Generation != bundle.Launch.ActivityGeneration {
+	if bound.ID != launch.ActivityRunID || bound.InputDigest != launch.InputDigest || bound.Generation != launch.ActivityGeneration {
 		return errors.New("activity binding changed; resume from Steermi")
 	}
 	// What the flow does after this step, before anything is prepared or
 	// the agent starts (the device cannot read the run before the claim,
 	// which records --pause-after-step on it).
-	if line := consentLine(bundle.Loop, bound.StepMode); line != "" {
+	if line := consentLine(c.bundle.Loop, bound.StepMode); line != "" {
 		fmt.Fprintln(o.Out, line)
 	}
 	if line := o.stepModeRefused(bound.StepMode); line != "" {
 		fmt.Fprintln(o.Out, line)
 	}
-	pin, pinned := "", false
+	pinned := false
 	for _, ref := range bound.Inputs {
 		pinned = pinned || ref.Kind == "repository"
-		if ref.Kind == "repository" && ref.RepositoryID == repo.ID {
-			if pin != "" && pin != ref.CommitSHA {
+		if ref.Kind == "repository" && ref.RepositoryID == c.repo.ID {
+			if c.pin != "" && c.pin != ref.CommitSHA {
 				return errors.New("ambiguous repository input revisions")
 			}
-			pin = ref.CommitSHA
+			c.pin = ref.CommitSHA
 		}
 	}
-	if bundle.Launch.Runner.ChangesCode() && !pinned {
+	if !launch.Runner.ChangesCode() {
+		return nil
+	}
+	if !pinned {
 		// The claim made the run active, and no retry can give it a
 		// repository: end it, or the work item shows it running for good.
-		if err := client.Do(ctx, http.MethodPost, "/ai/local-launches/"+url.PathEscape(bundle.Launch.ID)+"/finish",
-			map[string]any{"state": "failed", "summary": "The project has no connected repository."}, nil, api.TokenAuth(bundle.LaunchToken)); err != nil {
+		if err := client.Do(ctx, http.MethodPost, "/ai/local-launches/"+url.PathEscape(launch.ID)+"/finish",
+			map[string]any{"state": "failed", "summary": "The project has no connected repository."}, nil, c.auth()); err != nil {
 			fmt.Fprintf(o.Err, "warning: could not end the run in Steermi: %v\n", err)
 		}
 		return errNoRepository
 	}
-	if bundle.Launch.Runner.ChangesCode() && (repo.ID == "" || pin == "") {
+	if c.repo.ID == "" || c.pin == "" {
 		return errors.New("a code run needs a pinned repository revision")
 	}
-	branch := bundle.Launch.Branch
-	base := bundle.Launch.BaseBranch
-	if base == "" {
-		base = gitx.DefaultBranch(repoDir)
-	}
-	dir := repoDir
-	switch {
-	case o.Here && branch != "":
-		if err := gitx.CheckoutPinnedBranch(repoDir, branch, pin); err != nil {
-			return fmt.Errorf("switch to %s: %w", branch, err)
-		}
-	case !o.Here && branch != "":
-		dir, err = worktreePath(repoDir, repo, wi.Identifier)
-		if err != nil {
-			return err
-		}
-		if existing, e := gitx.CurrentBranch(dir); e == nil && existing != branch {
-			dir += "-" + safeName(bundle.Launch.ActivityRunID)[:8]
-		}
-		fmt.Fprintf(o.Out, "Preparing worktree %s on %s…\n", dir, branch)
-		if err := gitx.EnsureWorktree(repoDir, dir, branch, pin); err != nil {
-			return err
-		}
-	}
-	if repo.ID != "" {
-		if err := gitx.ExcludeSteermi(dir); err != nil {
-			return err
-		}
+	return nil
+}
 
+// prepare puts the launch's branch in the current checkout (--here) or in a
+// worktree of its own.
+func (c *claimed) prepare(o RunOptions) (checkout, error) {
+	launch := c.bundle.Launch
+	at := checkout{dir: c.repoDir, branch: launch.Branch, base: launch.BaseBranch}
+	if at.base == "" {
+		at.base = gitx.DefaultBranch(c.repoDir)
 	}
-	state := &config.LaunchState{
-		ActivityRunID: bundle.Launch.ActivityRunID, InputDigest: bundle.Launch.InputDigest, ActivityGeneration: bundle.Launch.ActivityGeneration,
-		LaunchID: bundle.Launch.ID, PublicID: bundle.Launch.PublicID, SessionID: bundle.Launch.SessionID,
-		WorkItemID: bundle.Launch.WorkItemID, Identifier: wi.Identifier, Runner: bundle.Launch.Runner, SkillName: bundle.SkillName,
-		Branch: branch, BaseBranch: base, Worktree: dir, RepositoryID: repo.ID,
-		RepoKey: gitx.NormalizeRemote(repo.CloneURL), LaunchToken: bundle.LaunchToken,
-		ClaudeSessionID: bundle.ClaudeSessionID,
+	switch {
+	case at.branch == "":
+	case o.Here:
+		if err := gitx.CheckoutPinnedBranch(c.repoDir, at.branch, c.pin); err != nil {
+			return checkout{}, fmt.Errorf("switch to %s: %w", at.branch, err)
+		}
+	default:
+		dir, err := worktreePath(c.repoDir, c.repo, c.wi.Identifier)
+		if err != nil {
+			return checkout{}, err
+		}
+		if existing, e := gitx.CurrentBranch(dir); e == nil && existing != at.branch {
+			dir += "-" + safeName(launch.ActivityRunID)[:8]
+		}
+		at.dir = dir
+		fmt.Fprintf(o.Out, "Preparing worktree %s on %s…\n", at.dir, at.branch)
+		if err := gitx.EnsureWorktree(c.repoDir, at.dir, at.branch, c.pin); err != nil {
+			return checkout{}, err
+		}
 	}
-	if t, err := time.Parse(time.RFC3339, bundle.TokenExpiresAt); err == nil {
+	if c.repo.ID != "" {
+		if err := gitx.ExcludeSteermi(at.dir); err != nil {
+			return checkout{}, err
+		}
+	}
+	return at, nil
+}
+
+// save records the launch on this device. Running it again keeps the mirror
+// position and the agent run, so nothing is mirrored twice and the agent
+// continues where it was.
+func (c *claimed) save(at checkout) (*config.LaunchState, error) {
+	launch := c.bundle.Launch
+	state := config.LaunchState{
+		ActivityRunID: launch.ActivityRunID, InputDigest: launch.InputDigest, ActivityGeneration: launch.ActivityGeneration,
+		LaunchID: launch.ID, PublicID: launch.PublicID, SessionID: launch.SessionID,
+		WorkItemID: launch.WorkItemID, Identifier: c.wi.Identifier, Runner: launch.Runner, SkillName: c.bundle.SkillName,
+		Branch: at.branch, BaseBranch: at.base, Worktree: at.dir, RepositoryID: c.repo.ID,
+		RepoKey: gitx.NormalizeRemote(c.repo.CloneURL), LaunchToken: c.bundle.LaunchToken,
+		ClaudeSessionID: c.bundle.ClaudeSessionID,
+	}
+	if t, err := time.Parse(time.RFC3339, c.bundle.TokenExpiresAt); err == nil {
 		state.TokenExpiry = t
 	}
-	saved, err := config.UpdateLaunch(state.LaunchID, func(s *config.LaunchState) {
-		// Re-running: keep the mirror position and the agent run so nothing
-		// is mirrored twice and the agent continues where it was.
-		offset, run := s.MirrorOffset, s.AgentRun
-		*s = *state
-		s.MirrorOffset, s.AgentRun = offset, run
+	return config.UpdateLaunch(state.LaunchID, func(s *config.LaunchState) {
+		state.MirrorOffset, state.AgentRun = s.MirrorOffset, s.AgentRun
+		*s = state
 	})
-	if err != nil {
-		return err
-	}
-	state = saved
-	if err := writeCheckoutFiles(dir, bundle, wi); err != nil {
-		return err
-	}
+}
 
-	if o.NoAgent {
-		fmt.Fprintf(o.Out, "\n%s · %s\n  checkout  %s\n  branch    %s (from %s)\n\n", wi.Identifier, wi.Title, dir, orDash(branch), base)
-		fmt.Fprintf(o.Out, "Checkout ready. Brief: %s\nWhen finished: steermi done\n", filepath.Join(dir, MarkerDir, "TASK.md"))
-		return nil
-	}
-
+// start resolves the agent, asks to confirm it on a terminal, and runs it.
+func (c *claimed) start(ctx context.Context, client *api.Client, state *config.LaunchState, at checkout, o RunOptions) error {
+	runner, hint := c.bundle.Launch.Runner, c.bundle.ModelHint
 	profiles, err := profile.Load()
 	if err != nil {
 		return err
 	}
-	sel, err := resolveAgent(profiles, o.Agent, bundle.Launch.Runner, dir, bundle.ModelHint)
+	sel, err := resolveAgent(profiles, o.Agent, runner, at.dir, hint)
 	if err != nil {
 		return err
 	}
 	mode := agent.Interactive
-	if o.Background || bundle.Launch.Mode == "background" {
+	if o.Background || c.bundle.Launch.Mode == "background" {
 		mode = agent.Background
 	}
-	allowed := loadAllowedTools(dir)
-	redraw := func(s selection) { launchCard(o.Out, state, wi.Title, dir, branch, base, s, len(allowed)) }
+	allowed := loadAllowedTools(at.dir)
+	redraw := func(s selection) {
+		launchCard(o.Out, state, c.wi.Title, at.dir, at.branch, at.base, s, len(allowed))
+	}
 	redraw(sel)
 	if mode == agent.Interactive && !o.Agent.Yes && profiles.Follow() != profile.FollowAuto && ui.IsTerminal(o.In) && ui.IsTerminal(o.Out) {
-		sel, err = confirmCard(o.In, o.Out, profiles, o.Agent, bundle.Launch.Runner, dir, bundle.ModelHint, sel, redraw)
+		sel, err = confirmCard(o.In, o.Out, profiles, o.Agent, runner, at.dir, hint, sel, redraw)
 		if errors.Is(err, ui.ErrCancelled) {
 			fmt.Fprintf(o.Out, "\nCheckout ready, agent not started. Start it later with `steermi run %s`.\n", state.PublicID)
 			return nil
@@ -240,9 +301,9 @@ func Run(ctx context.Context, o RunOptions) error {
 	}
 	run, resume := nextAgentRun(state, sel, timeNow())
 	l := agent.Launch{
-		Mode: mode, Identifier: wi.Identifier, Title: wi.Title, SystemPrompt: bundle.SystemPrompt,
-		SessionID: run.SessionID, Resume: resume, Runner: bundle.Launch.Runner, AllowedTools: allowed,
-		Model: sel.Model, Effort: sel.Effort, Dir: dir, SteermiBin: steermiBin(),
+		Mode: mode, Identifier: c.wi.Identifier, Title: c.wi.Title, SystemPrompt: c.bundle.SystemPrompt,
+		SessionID: run.SessionID, Resume: resume, Runner: runner, AllowedTools: allowed,
+		Model: sel.Model, Effort: sel.Effort, Dir: at.dir, SteermiBin: steermiBin(),
 	}
 	if sel.adapter.Caps().Plugin {
 		if l.PluginDir, err = pluginDirFor(); err != nil {
@@ -262,7 +323,7 @@ func Run(ctx context.Context, o RunOptions) error {
 	if err != nil {
 		return err
 	}
-	return runAgent(ctx, client, state, sel.adapter, bin, cmd, dir, mode, o)
+	return runAgent(ctx, client, state, sel.adapter, bin, cmd, at.dir, mode, o)
 }
 
 // stepMode is the step mode the claim asks for: ask with
@@ -347,11 +408,7 @@ func sortRepos(repos []api.Repository, order map[string]int) {
 		}
 		return len(order) + 1
 	}
-	for i := 1; i < len(repos); i++ {
-		for j := i; j > 0 && rank(repos[j]) < rank(repos[j-1]); j-- {
-			repos[j], repos[j-1] = repos[j-1], repos[j]
-		}
-	}
+	slices.SortStableFunc(repos, func(a, b api.Repository) int { return cmp.Compare(rank(a), rank(b)) })
 }
 
 // WorktreeRoot is ~/.steermi/worktrees; tests override it.
